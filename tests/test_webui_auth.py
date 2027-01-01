@@ -10,6 +10,7 @@ behavioural half needs httpx for starlette's TestClient and skips without it
 (pip install -r webui/backend/requirements-dev.txt).
 """
 
+import asyncio
 import sys
 import unittest
 from pathlib import Path
@@ -22,12 +23,16 @@ sys.path.insert(0, str(BACKEND))
 
 import app as webui  # noqa: E402
 import auth  # noqa: E402
+from starlette.requests import Request as StarletteRequest  # noqa: E402
 
 try:
+    import httpx
     from starlette.testclient import TestClient
     HAVE_TESTCLIENT = True
+    HAVE_HTTPX = True
 except ImportError:  # httpx missing
     HAVE_TESTCLIENT = False
+    HAVE_HTTPX = False
 
 # Written out in full, deliberately. app.PUBLIC_API_ROUTES is what the code
 # believes; this is what was agreed. Widening one without the other fails.
@@ -195,6 +200,70 @@ class LoginThrottleOverHTTP(unittest.TestCase):
         res = self.client.post("/api/login", content=b"not json",
                                headers={"Content-Type": "application/json"})
         self.assertEqual(res.status_code, 401)
+
+
+@unittest.skipUnless(HAVE_HTTPX, "httpx not installed")
+class ConcurrentLogins(unittest.IsolatedAsyncioTestCase):
+    """Parallel attempts must not all slip past the limit.
+
+    Checking the lockout before awaiting the request body let every parked
+    request see a clean record, because none of them had recorded its failure
+    yet. An attacker opening connections in parallel then got as many guesses
+    as the listen backlog allowed, whatever the limit said.
+    """
+
+    LIMIT = 3
+    BURST = 20
+
+    async def asyncSetUp(self):
+        self.original_throttle = webui._throttle
+        self.original_verify = auth.verify_password
+        # ASGITransport hands the whole body over at once, so
+        # `await request.json()` never actually suspends and the requests run
+        # to completion one at a time: the race cannot appear. Over a real
+        # socket the body arrives in its own packet and the await does
+        # suspend, which is what this reproduces. Without the forced yield
+        # this test passes with or without the fix, and so proves nothing.
+        self.original_json = StarletteRequest.json
+        original_json = self.original_json
+
+        async def suspending_json(request):
+            await asyncio.sleep(0)
+            return await original_json(request)
+
+        StarletteRequest.json = suspending_json
+        webui._throttle = auth.LoginThrottle(limit=self.LIMIT, window=60,
+                                             lockout=300, delay=0)
+        self.verify_calls = 0
+
+        def counting_verify(password):
+            self.verify_calls += 1
+            return False
+
+        auth.verify_password = counting_verify
+
+    async def asyncTearDown(self):
+        webui._throttle = self.original_throttle
+        auth.verify_password = self.original_verify
+        StarletteRequest.json = self.original_json
+
+    async def test_burst_reaches_the_password_check_only_limit_times(self):
+        transport = httpx.ASGITransport(app=webui.app)
+        async with httpx.AsyncClient(transport=transport,
+                                     base_url="http://testserver") as client:
+            responses = await asyncio.gather(*[
+                client.post("/api/login", json={"password": f"guess{i}"})
+                for i in range(self.BURST)
+            ])
+
+        codes = [r.status_code for r in responses]
+        self.assertEqual(
+            self.verify_calls, self.LIMIT,
+            f"{self.verify_calls} of {self.BURST} concurrent attempts reached "
+            f"the password check; the limit is {self.LIMIT}",
+        )
+        self.assertEqual(codes.count(401), self.LIMIT)
+        self.assertEqual(codes.count(429), self.BURST - self.LIMIT)
 
 
 if __name__ == "__main__":

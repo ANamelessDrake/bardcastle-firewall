@@ -52,6 +52,14 @@ def require_auth(request: Request) -> None:
         raise HTTPException(status_code=401, detail="login required")
 
 
+def _locked_out(remaining: float) -> HTTPException:
+    return HTTPException(
+        status_code=429,
+        detail="too many failed attempts",
+        headers={"Retry-After": str(int(remaining) + 1)},
+    )
+
+
 def _source(request: Request) -> str:
     """Client address for throttling. No proxy sits in front of this service,
     so request.client is the real peer and no forwarded header is trusted."""
@@ -71,13 +79,10 @@ def authstate(request: Request) -> dict:
 @app.post("/api/login")
 async def login(request: Request) -> dict:
     source = _source(request)
-    remaining = _throttle.locked_for(source)
-    if remaining:
-        raise HTTPException(
-            status_code=429,
-            detail="too many failed attempts",
-            headers={"Retry-After": str(int(remaining) + 1)},
-        )
+    # Cheap early rejection, so a locked-out source does not even get its
+    # request body read. The decision that counts is the one below.
+    if _throttle.locked_for(source):
+        raise _locked_out(_throttle.locked_for(source))
 
     try:
         body = await request.json()
@@ -86,12 +91,23 @@ async def login(request: Request) -> dict:
     if not isinstance(body, dict):
         body = {}
 
+    # Check and count in one step, with no await in between. Checking before
+    # the await was wrong: every request parked in `await request.json()` saw
+    # a clean record, because none of them had recorded its failure yet, so an
+    # attacker opening connections in parallel got as many guesses as the
+    # backlog allowed no matter what the limit said. Counting the attempt
+    # before verifying it means the (limit + 1)th concurrent request is
+    # refused even though none of the first `limit` has finished.
+    remaining = _throttle.locked_for(source)
+    if remaining:
+        raise _locked_out(remaining)
+    lockout = _throttle.record_failure(source)
+
     if auth.verify_password(body.get("password", "")):
-        _throttle.record_success(source)
+        _throttle.record_success(source)  # clears the attempt counted above
         request.session["auth"] = True
         return {"ok": True}
 
-    lockout = _throttle.record_failure(source)
     _throttle.prune()
     if lockout:
         _log.warning("dashboard login locked out %s for %.0fs after %d failures",
