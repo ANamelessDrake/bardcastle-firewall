@@ -442,10 +442,12 @@ function DnsBlockPanel() {
 
       {enabled && (
         <div className="msg muted small">
-          {(data?.presets || []).find((p) => p.name === preset)?.description}
-          {' '}Always-allow and extra-block entries are managed with{' '}
-          <code>bardcastle-fw dnsblock allow</code> and{' '}
-          <code>bardcastle-fw dnsblock block</code>.
+          <div>{(data?.presets || []).find((p) => p.name === preset)?.description}</div>
+          <div>
+            Always-allow and extra-block entries are managed from the CLI:{' '}
+            <code>bardcastle-fw dnsblock allow</code>{' / '}
+            <code>bardcastle-fw dnsblock block</code>
+          </div>
         </div>
       )}
     </Panel>
@@ -770,7 +772,7 @@ export default function App() {
           <EventsPanel />
         </main>
         <footer>
-          Read-only dashboard (phase 1). Management stays in the CLI.
+          Read-only apart from ad and tracker blocking. Firewall, VPN and network management stays in the CLI.
         </footer>
       </div>
       {host && <HostModal host={host} onClose={() => setHost(null)} />}
