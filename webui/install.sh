@@ -95,6 +95,14 @@ for unit in bardcastle-webui.socket bardcastle-webui.service \
 done
 write_socket_addresses bardcastle-webui.socket 443
 write_socket_addresses bardcastle-webui-redirect.socket 80
+
+# Upgrading from a version that bound the ports itself: that process is still
+# listening on 0.0.0.0:443, and binding a specific address on a port a
+# wildcard socket already holds fails with EADDRINUSE. Stop it before the
+# socket units try to bind. A fresh install has nothing to stop.
+systemctl stop bardcastle-webui.service bardcastle-webui-redirect.service \
+    2>/dev/null || true
+
 systemctl daemon-reload
 
 # The sockets must be restarted, not just reloaded: a running socket unit
@@ -103,7 +111,23 @@ systemctl daemon-reload
 systemctl enable bardcastle-webui.socket bardcastle-webui-redirect.socket
 systemctl restart bardcastle-webui.socket bardcastle-webui-redirect.socket
 systemctl enable --now bardcastle-webui.service bardcastle-webui-redirect.service
-systemctl try-restart bardcastle-webui.service bardcastle-webui-redirect.service
+
+# Fail loudly rather than leaving a dashboard nobody can reach. A wildcard
+# bind here would mean the drop-in did not apply.
+for unit in bardcastle-webui.socket bardcastle-webui.service \
+            bardcastle-webui-redirect.socket bardcastle-webui-redirect.service; do
+    if ! systemctl is-active --quiet "$unit"; then
+        echo "Error: $unit is not active after install." >&2
+        systemctl --no-pager -l status "$unit" | head -20 >&2
+        exit 1
+    fi
+done
+if ss -ltn | grep -qE "0\.0\.0\.0:(80|443) "; then
+    echo "Error: the dashboard is bound to 0.0.0.0, which includes the WAN." >&2
+    echo "The socket drop-in did not apply. Check" >&2
+    echo "  /etc/systemd/system/bardcastle-webui.socket.d/addresses.conf" >&2
+    exit 1
+fi
 
 echo ""
 echo "Dashboard installed and running, listening on:"
