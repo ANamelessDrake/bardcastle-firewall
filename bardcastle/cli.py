@@ -250,7 +250,7 @@ def dns_queries_cmd(client, domain, limit, follow, top):
     Examples:
       bardcastle-fw dns queries                 Recent queries
       bardcastle-fw dns queries -f              Live tail
-      bardcastle-fw dns queries -c Galaxy-S22   One device (name or IP)
+      bardcastle-fw dns queries -c laptop       One device (name or IP)
       bardcastle-fw dns queries -d instagram    Filter by domain
       bardcastle-fw dns queries --top           Top domains and clients
     """

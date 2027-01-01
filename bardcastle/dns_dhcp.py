@@ -182,8 +182,8 @@ def show_queries(client=None, domain=None, limit=50,
     hostmap = _lease_hostmap()
     # Allow --client to be given as a name as well as an IP. Resolve
     # deterministically: an exact name wins, then the bare label (so
-    # "-c emccabe.vpn" targets the VPN user, "-c emccabe" targets a LAN device
-    # named emccabe if one exists, else falls back to the VPN user).
+    # "-c jsmith.vpn" targets the VPN user, "-c jsmith" targets a LAN device
+    # named jsmith if one exists, else falls back to the VPN user).
     client_ip = client
     if client and not client.replace(".", "").isdigit():
         want = client.lower()

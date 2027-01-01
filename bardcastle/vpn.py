@@ -39,7 +39,7 @@ def _generate_ula_prefix() -> str:
 
 
 def _ip6_prefix(config: dict) -> str | None:
-    """The tunnel's ULA prefix (e.g. 'fd2a:11a0:bca9::'), or None if IPv4-only."""
+    """The tunnel's ULA prefix (e.g. 'fd00:1234:5678::'), or None if IPv4-only."""
     return config.get("vpn", {}).get("ip6_prefix")
 
 
