@@ -1,0 +1,16 @@
+# Listening sockets for the HTTP-to-HTTPS redirect (port 80).
+# Addresses come from a drop-in written by webui/install.sh, which clears the
+# loopback default below; see bardcastle-webui.socket for why.
+
+[Unit]
+Description=Bardcastle Firewall dashboard redirect socket (HTTP)
+
+[Socket]
+Service=bardcastle-webui-redirect.service
+ListenStream=127.0.0.1:80
+FreeBind=true
+Backlog=128
+NoDelay=true
+
+[Install]
+WantedBy=sockets.target

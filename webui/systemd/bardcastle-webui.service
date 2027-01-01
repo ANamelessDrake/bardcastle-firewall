@@ -1,17 +1,18 @@
 [Unit]
 Description=Bardcastle Firewall dashboard (HTTPS)
-After=network-online.target
-Wants=network-online.target
+Requires=bardcastle-webui.socket
+After=bardcastle-webui.socket
 
 [Service]
 Type=simple
 User=bardcastle-web
 Group=bardcastle-web
-# Let the unprivileged user bind 443.
-AmbientCapabilities=CAP_NET_BIND_SERVICE
+# No AmbientCapabilities: the socket unit binds 443, so this process never
+# needs CAP_NET_BIND_SERVICE. Do not add NoNewPrivileges here either; the
+# service reaches privileged reads through the sudoers allowlist in
+# webui/sudoers/bardcastle-web, which NoNewPrivileges would break.
 WorkingDirectory=/opt/bardcastle-firewall/webui/backend
-ExecStart=/opt/bardcastle-webui/venv/bin/uvicorn app:app \
-  --host 0.0.0.0 --port 443 \
+ExecStart=/opt/bardcastle-webui/venv/bin/python serve.py app:app \
   --ssl-keyfile /etc/bardcastle-web/tls-key.pem \
   --ssl-certfile /etc/bardcastle-web/tls-cert.pem
 Restart=on-failure

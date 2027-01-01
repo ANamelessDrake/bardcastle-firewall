@@ -713,9 +713,30 @@ def webui_status_cmd():
     """Show the dashboard service status. Requires root."""
     require_root()
     from bardcastle.utils import run_cmd
-    for unit in ("bardcastle-webui.service", "bardcastle-webui-redirect.service"):
+    units = (
+        "bardcastle-webui.socket",
+        "bardcastle-webui.service",
+        "bardcastle-webui-redirect.socket",
+        "bardcastle-webui-redirect.service",
+    )
+    for unit in units:
         r = run_cmd(["systemctl", "is-active", unit], check=False)
         click.echo(f"  {unit:<36} {r.stdout.strip()}")
+
+    # The sockets own the bind, so a healthy service on a dead socket is a
+    # dashboard nobody can reach. Print what is actually listening.
+    # systemctl prints one "Listen=<address> (Stream)" line per bound socket.
+    click.echo("\n  Listening on:")
+    for unit in ("bardcastle-webui.socket", "bardcastle-webui-redirect.socket"):
+        r = run_cmd(["systemctl", "show", unit, "-p", "Listen"], check=False)
+        addresses = [line.split("=", 1)[1].strip()
+                     for line in r.stdout.splitlines()
+                     if line.startswith("Listen=") and line.strip() != "Listen="]
+        if addresses:
+            for address in addresses:
+                click.echo(f"    {address}")
+        else:
+            click.echo(f"    {unit}: nothing (socket not started)")
 
 
 # -- Status command --

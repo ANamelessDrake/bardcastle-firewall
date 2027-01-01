@@ -1,0 +1,4 @@
+# Workstation-only extras for running tests/. The appliance installs
+# requirements.txt and runs no tests, so nothing here ships to it.
+-r requirements.txt
+httpx>=0.27

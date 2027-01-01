@@ -11,30 +11,73 @@ Status: **in progress** (backend spike). See the checklist below.
 webui/
   backend/         FastAPI service (read-only JSON API)
     app.py         endpoints
+    auth.py        password hashing, session secret, login throttle
     data.py        read-only data providers (no mutations)
+    serve.py       launcher; runs the app on sockets systemd bound
     requirements.txt
-  frontend/        React SPA (to be added)
+  frontend/        React SPA
+  systemd/         socket + service units for both ports
 ```
 
-## Running the backend (spike)
+## Network exposure
 
-The API reads system state (nftables, wg, dnsmasq leases, the event log), some
-of which needs privilege. For the spike it is run manually, bound to loopback,
-and tested locally. It is NOT yet a persistent service and NOT yet exposed on
-the LAN (see the checklist before that happens).
+The dashboard listens on the LAN address and the VPN server address, and on
+nothing else. It is never bound to `0.0.0.0`, which would include the WAN
+interface and leave nftables as the only thing between the dashboard and the
+internet.
+
+That is enforced by the kernel, not by the ruleset. `bardcastle-webui.socket`
+and `bardcastle-webui-redirect.socket` own the binds; `install.sh` writes the
+addresses into a drop-in (`addresses.conf`) read from
+`/etc/bardcastle/config.yaml`, because they are site-specific and this is a
+public repository. The units themselves listen on loopback only, so a missing
+drop-in makes the dashboard unreachable rather than public.
+
+systemd holding the sockets also means the service user needs no
+`CAP_NET_BIND_SERVICE` to answer on 443, and the service can restart without
+dropping the bind. `serve.py` adopts the handed-over descriptors; uvicorn takes
+only one `--host`, and two addresses are needed.
+
+The nftables rules for 80 and 443 stay as they are. They are now the second
+layer rather than the only one.
 
 ```bash
-python3 -m venv /opt/bardcastle-webui/venv
-/opt/bardcastle-webui/venv/bin/pip install -r requirements.txt
-cd webui/backend
-sudo /opt/bardcastle-webui/venv/bin/uvicorn app:app --host 127.0.0.1 --port 8080
-# then, from the same host:
-curl -s http://127.0.0.1:8080/api/status | python3 -m json.tool
+sudo bardcastle-fw webui status        # unit states and the live bind
 ```
+
+## Running the backend by hand
+
+```bash
+cd webui/backend
+sudo /opt/bardcastle-webui/venv/bin/python serve.py app:app --bind 127.0.0.1:8443
+# then, from the same host:
+curl -s http://127.0.0.1:8443/api/authstate | python3 -m json.tool
+```
+
+`serve.py` refuses to start when given neither socket activation nor
+`--bind`, rather than falling back to a wildcard bind.
+
+## Tests
+
+Workstation only. The appliance installs `requirements.txt` and runs no tests.
+
+```bash
+pip install -r webui/backend/requirements-dev.txt
+python3 -m unittest discover -s tests -v
+```
+
+`tests/test_webui_auth.py` pins the set of endpoints reachable without a
+session to exactly two, and covers the login throttle including a burst of
+parallel attempts.
 
 ## Endpoints (read-only)
 
-- `GET /api/health` - liveness
+Every endpoint needs a logged-in session except `GET /api/authstate` and
+`POST /api/login`, which the login screen itself has to reach. The list is
+declared as `PUBLIC_API_ROUTES` in `app.py` and pinned by the tests.
+
+- `GET /api/health` - liveness (authenticated; systemd already tracks the
+  process, so there is nothing here worth telling a scanner)
 - `GET /api/status` - interfaces + resources (RAM/load/uptime)
 - `GET /api/leases` - DHCP leases
 - `GET /api/firewall` - blocklist sizes + drop counters
@@ -67,11 +110,15 @@ appliance serves static files with no Node installed.
 - [x] Privilege separation: dedicated `bardcastle-web` user in
       `systemd-journal`, narrow sudoers allowlist for the root reads. No root
       network service.
-- [x] Auth: session login on every data endpoint.
+- [x] Auth: session login on every endpoint but `authstate` and `login`,
+      pinned by `tests/test_webui_auth.py`.
+- [x] Login throttle: per-source delay and lockout on repeated failures.
 - [x] TLS: HTTPS with a self-signed cert; HTTP redirects to HTTPS.
 - [x] nftables rules for 80/443 on the LAN (`enp3s0`); over the VPN (`wg0`)
       only admin clients (`vpn admin NAME`) are allowed; never the WAN.
-- [x] systemd units for the dashboard and the redirect.
+- [x] Bound to the internal addresses only, by socket units, so the WAN port
+      is closed in the kernel and not only by the ruleset.
+- [x] systemd socket and service units for the dashboard and the redirect.
 - [x] React frontend (Vite) with panels for each endpoint.
 - [x] SPA served by the API process; built into the ISO.
 - [x] Reinstall-deployable: first-boot installs and enables the service.

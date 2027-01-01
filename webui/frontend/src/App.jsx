@@ -29,7 +29,13 @@ function Login({ onSuccess, noPassword }) {
     const res = await postJSON('/api/login', { password })
     setBusy(false)
     if (res.ok) onSuccess()
-    else setError('Incorrect password')
+    else if (res.status === 429) {
+      // Locked out after repeated failures. Saying so matters: otherwise a
+      // correct password is rejected for 15 minutes with no explanation.
+      const wait = Number(res.headers.get('Retry-After') || 0)
+      const mins = Math.max(1, Math.ceil(wait / 60))
+      setError(`Too many failed attempts. Try again in ${mins} min.`)
+    } else setError('Incorrect password')
   }
 
   return (

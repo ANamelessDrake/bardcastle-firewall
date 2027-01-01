@@ -1,0 +1,31 @@
+# Listening sockets for the dashboard (HTTPS).
+#
+# systemd owns the bind, not the service, for two reasons. The service user
+# then never needs CAP_NET_BIND_SERVICE to reach port 443, and the addresses
+# are site-specific so they do not belong in a public repository.
+#
+# The ListenStream below is a deliberately useless default. webui/install.sh
+# writes bardcastle-webui.socket.d/addresses.conf under /etc/systemd/system,
+# which clears it with an empty ListenStream= and sets the LAN address and the
+# VPN server address read from /etc/bardcastle/config.yaml. Those addresses are
+# site-specific and this is a public repository, so they are not in the unit.
+#
+# If that drop-in is ever missing the dashboard answers on loopback only,
+# which is reachable from nowhere. That is the failure to have: a unit with no
+# ListenStream at all is rejected by systemd outright, and a wildcard default
+# would publish the dashboard on the WAN the first time the drop-in was lost.
+
+[Unit]
+Description=Bardcastle Firewall dashboard socket (HTTPS)
+
+[Socket]
+Service=bardcastle-webui.service
+ListenStream=127.0.0.1:443
+# The VPN server address does not exist until wg0 is up, and the LAN address
+# not until systemd-networkd has configured it. FreeBind binds them anyway.
+FreeBind=true
+Backlog=512
+NoDelay=true
+
+[Install]
+WantedBy=sockets.target
