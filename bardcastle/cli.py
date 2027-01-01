@@ -259,6 +259,119 @@ def dns_queries_cmd(client, domain, limit, follow, top):
     show_queries(client=client, domain=domain, limit=limit, follow=follow, top=top)
 
 
+# -- DNS blocking subcommands --
+
+@main.group(cls=HelpfulGroup, name="dnsblock")
+def dnsblock():
+    """Block ad and tracker domains at the resolver (off by default)."""
+
+
+@dnsblock.command("enable")
+@click.option("--list", "list_name", default=None,
+              help="Which list to use (see 'dnsblock lists').")
+def dnsblock_enable_cmd(list_name):
+    """Turn blocking on, fetch the list, and schedule nightly updates."""
+    require_root()
+    from bardcastle.dns_blocking import enable
+    enable(load_config(), list_name)
+
+
+@dnsblock.command("disable")
+def dnsblock_disable_cmd():
+    """Turn blocking off and remove the generated list."""
+    require_root()
+    from bardcastle.dns_blocking import disable
+    disable(load_config())
+
+
+@dnsblock.command("pause")
+def dnsblock_pause_cmd():
+    """Stop blocking without losing the list, to test whether it is the cause."""
+    require_root()
+    from bardcastle.dns_blocking import pause
+    pause(load_config())
+
+
+@dnsblock.command("resume")
+def dnsblock_resume_cmd():
+    """Put a paused list back into service."""
+    require_root()
+    from bardcastle.dns_blocking import resume
+    resume(load_config())
+
+
+@dnsblock.command("update")
+@click.option("--quiet", is_flag=True, help="No output unless something fails.")
+def dnsblock_update_cmd(quiet):
+    """Re-download and apply the list. Run nightly by cron."""
+    require_root()
+    from bardcastle.dns_blocking import update
+    update(load_config(), quiet=quiet)
+
+
+@dnsblock.command("status")
+def dnsblock_status_cmd():
+    """Show what is configured, what is active, and a live resolver check."""
+    require_root()
+    from bardcastle.dns_blocking import show_status
+    show_status(load_config())
+
+
+@dnsblock.command("test")
+@click.argument("domain")
+def dnsblock_test_cmd(domain):
+    """Ask the live resolver what it does with one domain."""
+    from bardcastle.dns_blocking import test_domain
+    test_domain(load_config(), domain)
+
+
+@dnsblock.command("allow")
+@click.argument("domain")
+def dnsblock_allow_cmd(domain):
+    """Never block DOMAIN, whatever the list says. Survives updates."""
+    require_root()
+    from bardcastle.dns_blocking import add_allow
+    add_allow(load_config(), domain)
+
+
+@dnsblock.command("block")
+@click.argument("domain")
+def dnsblock_block_cmd(domain):
+    """Block DOMAIN in addition to the list. Survives updates."""
+    require_root()
+    from bardcastle.dns_blocking import add_block
+    add_block(load_config(), domain)
+
+
+@dnsblock.command("lists")
+def dnsblock_lists_cmd():
+    """Show the available lists."""
+    from bardcastle.dns_blocking import PRESETS, DEFAULT_PRESET
+    for name, preset in sorted(PRESETS.items()):
+        mark = " (default)" if name == DEFAULT_PRESET else ""
+        click.echo(f"  {name}{mark}")
+        click.echo(f"      {preset['description']}")
+        click.echo(f"      about {preset['expect']:,} domains")
+
+
+@dnsblock.command("use-list")
+@click.argument("list_name")
+def dnsblock_use_list_cmd(list_name):
+    """Switch to a different list and apply it now."""
+    require_root()
+    from bardcastle.dns_blocking import PRESETS, update
+    if list_name not in PRESETS:
+        raise click.ClickException(
+            f"Unknown list '{list_name}'. Choices: {', '.join(sorted(PRESETS))}")
+    config = load_config()
+    settings = config.setdefault("dns_blocking", {})
+    settings["list"] = list_name
+    settings["custom_url"] = None
+    save_config(config)
+    click.echo(f"Switched to '{list_name}'.")
+    update(config)
+
+
 # -- VPN subcommands --
 
 @main.group(cls=HelpfulGroup)

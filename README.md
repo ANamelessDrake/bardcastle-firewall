@@ -53,6 +53,11 @@ mini-PCs with Intel i226-V 2.5GbE NICs).
   tunnel is dual stack: clients get IPv4 plus an IPv6 address from a private
   ULA prefix that is masqueraded out the WAN, so IPv6-only destinations work
   without depending on the ISP's (rotating) prefix.
+- **DNS ad and tracker blocking** (optional, off by default): blocks ad and
+  tracker domains at the existing resolver rather than running a second one,
+  so there is no contest for port 53 or the dashboard's ports. Nightly
+  updates that validate before they apply and roll back if DNS stops
+  answering, plus always-allow and extra-block lists that survive updates.
 - **Intrusion detection** (CrowdSec + nftables bouncer) with FireHOL threat
   blocklists; optional Suricata IDS.
 - **System hardening**: key-only SSH for a single user, fail2ban, unattended
@@ -335,6 +340,14 @@ bardcastle-fw dns queries              # recent DNS queries (needs query logging
 bardcastle-fw firewall rules           # human-readable rule table
 sudo bardcastle-fw firewall show       # full nftables ruleset
 
+# DNS ad and tracker blocking (off until enabled)
+bardcastle-fw dnsblock lists           # available lists
+sudo bardcastle-fw dnsblock enable     # turn on, fetch, schedule nightly updates
+bardcastle-fw dnsblock status          # what is active, plus a live resolver check
+bardcastle-fw dnsblock test DOMAIN     # what the resolver does with one name
+sudo bardcastle-fw dnsblock allow DOMAIN   # never block it, survives updates
+sudo bardcastle-fw dnsblock pause      # stop blocking without losing the list
+
 # Threat intel / IDS
 sudo bardcastle-fw blocklist update    # refresh FireHOL + CrowdSec blocklists
 bardcastle-fw blocklist stats          # blocklist set sizes and drop counters
@@ -412,6 +425,8 @@ records state and emits an event.
   provisioning.
 - [Web UI design](docs/web-ui-design.md): dashboard design and a proposal for an
   optional cloud-hosted variant.
+- [DNS blocking](docs/dns-blocking.md): how the ad and tracker blocking works,
+  what it will not break, and how to undo it.
 - [Maintenance](docs/maintenance.md): updates, backups, troubleshooting.
 
 ## License

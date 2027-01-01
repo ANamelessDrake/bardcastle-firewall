@@ -1,4 +1,7 @@
-# /etc/dnsmasq.d/bardcastle.conf
+# /etc/dnsmasq.conf
+# Rendered here, not into /etc/dnsmasq.d: dnsmasq reads that directory
+# as a conf-dir, and 'dnsblock' puts its generated list there so it
+# survives every re-render of this file.
 # dnsmasq configuration for DNS caching and DHCP services
 # Managed by bardcastle-firewall — do not edit manually
 
