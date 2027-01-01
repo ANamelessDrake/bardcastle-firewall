@@ -19,8 +19,8 @@
 #   2. a blocked domain's deep subdomain returns NXDOMAIN, with no wildcard in
 #      the configuration, which a hosts-format list cannot do
 #   3. an allowed name inside a blocked parent resolves, because dnsmasq
-#      matches the most specific directive, and it resolves to the answer the
-#      allow upstream gave
+#      matches the most specific directive, and it resolves through the
+#      standard servers rather than a resolver named in the generated file
 #   4. an unrelated name still resolves, so blocking has not broken DNS
 #
 # Exit 0 if every check holds, 1 if any failed, 2 if it could not run.
@@ -49,7 +49,7 @@ from bardcastle.dns_blocking import render_conf
 blocked = {"ads.example", "tracker.test"}
 allowed = {"good.ads.example"}
 # The allow upstream is the stub resolver started inside the container.
-conf = render_conf(blocked, allowed, "integration test", ["127.0.0.1#5354"])
+conf = render_conf(blocked, allowed, "integration test")
 Path(sys.argv[2]).write_text(conf)
 print("--- generated fragment ---")
 print(conf)
@@ -65,6 +65,10 @@ no-resolv
 no-hosts
 bind-interfaces
 listen-address=127.0.0.1
+# The standard server, which an allowed name reaches through "server=/x/#".
+# On the appliance this is the real upstream list from config.yaml; here it is
+# the stub below, so the test needs no internet.
+server=127.0.0.1#5354
 host-record=control.example,192.0.2.1
 conf-dir=/blocklist
 EOF
@@ -141,10 +145,11 @@ ask tracker.test         NXDOMAIN "second blocked domain"
 ask good.ads.example     NOERROR  "allowed inside a blocked parent"
 ask control.example      NOERROR  "unrelated name still resolves"
 
-echo "--- the allowed name resolves to the allow upstream's answer ---"
+echo "--- the allowed name resolves via the standard servers ---"
 answer=$(dig +short +tries=1 +time=2 @127.0.0.1 -p 5353 good.ads.example)
 if [ "$answer" = "192.0.2.10" ]; then
-  echo "  PASS  good.ads.example -> $answer (came from the allow upstream)"
+  echo "  PASS  good.ads.example -> $answer (via the standard servers, no"
+  echo "        resolver address in the generated file)"
 else
   echo "  FAIL  good.ads.example -> ${answer:-nothing}, wanted 192.0.2.10"
   fails=$((fails+1))

@@ -36,7 +36,8 @@ updates, config regeneration and reinstalls:
 ```
 /var/lib/bardcastle/dns-block/allow.txt     never block these
 /var/lib/bardcastle/dns-block/block.txt     block these as well as the list
-/var/lib/bardcastle/dns-block/previous.conf rollback copy
+/var/lib/bardcastle/dns-block/previous.conf rollback copy, for a failed update
+/var/lib/bardcastle/dns-block/paused.conf   stash, for pause and resume
 /var/lib/bardcastle/dns-block/state.json    entry count, source, last update
 ```
 
@@ -155,6 +156,11 @@ bardcastle-fw dnsblock test the-domain.example   # is it blocked at all?
 sudo bardcastle-fw dnsblock pause                # is blocking even the cause?
 ```
 
+`pause` is idempotent and stashes the list in its own file, separate from the
+rollback copy, so pausing twice cannot lose it. `resume` confirms the list is
+genuinely back, rather than reporting success for a restart that left nothing
+blocked, and the nightly job does not run while paused.
+
 If `pause` fixes it, find the domain (the dashboard's DNS panel shows what a
 host is asking for), allow it, and resume:
 
@@ -166,7 +172,15 @@ sudo bardcastle-fw dnsblock resume
 
 An allowed name inside a blocked parent works: dnsmasq resolves the most
 specific directive, so allowing `good.ads.example` lifts it back out of a
-blocked `ads.example`.
+blocked `ads.example`. The allow directive is `server=/name/#`, where `#`
+means "use the standard servers", so the generated file never names a resolver
+and the upstreams stay defined in one place, the main config.
+
+The never-block set is used only to *remove* entries from the block list. It
+is deliberately not turned into allow directives: it contains the local domain
+and the reverse zones, and `server=/<local domain>/` would forward local name
+lookups upstream while `server=/in-addr.arpa/` would send every RFC1918
+reverse lookup to whatever resolver it named.
 
 To undo everything, `disable` removes the generated list and the nightly job.
 Your `allow.txt` and `block.txt` are left alone, so re-enabling restores your

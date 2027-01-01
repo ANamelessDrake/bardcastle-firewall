@@ -106,7 +106,7 @@ class ListParsing(unittest.TestCase):
         # Only the one line that genuinely names a domain survives.
         self.assertEqual(domains, {"ok.example"})
 
-        conf = db.render_conf(domains, set(), "test", ["1.1.1.1"])
+        conf = db.render_conf(domains, set(), "test")
         directives = {line.split("=", 1)[0]
                       for line in conf.splitlines()
                       if line and not line.startswith("#")}
@@ -117,7 +117,7 @@ class ListParsing(unittest.TestCase):
         domains, _ = db._parse_list("\n".join([
             "valid.example", "0.0.0.0 alsovalid.example",
         ]))
-        conf = db.render_conf(domains, set(), "test", ["1.1.1.1"])
+        conf = db.render_conf(domains, set(), "test")
         for line in conf.splitlines():
             if line.startswith("local=/"):
                 name = line[len("local=/"):-1]
@@ -154,12 +154,114 @@ class AllowAndNeverBlock(unittest.TestCase):
         self.assertFalse(db._covered_by("notexample.com", parents))
         self.assertFalse(db._covered_by("example.com.evil.net", parents))
 
-    def test_allowed_domains_get_an_explicit_upstream(self):
-        conf = db.render_conf({"ads.example.com"}, {"good.example.com"},
-                              "test", ["1.1.1.1", "9.9.9.9"])
-        self.assertIn("server=/good.example.com/1.1.1.1", conf)
-        self.assertIn("server=/good.example.com/9.9.9.9", conf)
+    def test_allowed_domains_defer_to_the_configured_upstreams(self):
+        """`#` means "use the standard servers", so no resolver is named here
+        and the upstreams stay defined in one place, the main config."""
+        conf = db.render_conf({"ads.example.com"}, {"good.example.com"}, "test")
+        self.assertIn("server=/good.example.com/#", conf)
         self.assertIn("local=/ads.example.com/", conf)
+        # No literal address anywhere in the generated output.
+        self.assertNotRegex(conf, r"server=/[^/]+/\d+\.\d+\.\d+\.\d+")
+
+
+class Composition(unittest.TestCase):
+    """What update() actually hands the renderer.
+
+    This exists because the earlier tests called render_conf with arguments
+    chosen by hand, and so passed while the caller was composing them wrongly:
+    the never-block set was being fed in as the allow set, which emits
+    server= directives. For the local domain and the reverse zones that is
+    actively harmful, not merely useless.
+    """
+
+    CONFIG = {"network": {"domain": "house.example", "router_name": "router"}}
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        base = Path(self.tmp.name)
+        self.allow_file, self.block_file = db.ALLOW_FILE, db.BLOCK_FILE
+        db.ALLOW_FILE = base / "allow.txt"
+        db.BLOCK_FILE = base / "block.txt"
+
+    def tearDown(self):
+        db.ALLOW_FILE, db.BLOCK_FILE = self.allow_file, self.block_file
+        self.tmp.cleanup()
+
+    def test_never_block_entries_never_become_allow_directives(self):
+        blocked, allow = db.compose(self.CONFIG, {"ads.example", "tracker.test"})
+        for name in ("house.example", "router.house.example",
+                     "in-addr.arpa", "ip6.arpa", "small.oisd.nl"):
+            with self.subTest(name=name):
+                self.assertNotIn(name, allow)
+
+        conf = db.render_conf(blocked, allow, "test")
+        for name in ("house.example", "in-addr.arpa", "ip6.arpa"):
+            with self.subTest(name=name):
+                self.assertNotIn(f"server=/{name}/", conf,
+                                 f"{name} would be forwarded upstream")
+
+    def test_reverse_zones_are_never_forwarded(self):
+        """server=/in-addr.arpa/ would send every RFC1918 reverse lookup to
+        whatever resolver it named."""
+        blocked, allow = db.compose(self.CONFIG, set())
+        conf = db.render_conf(blocked, allow, "test")
+        self.assertNotIn("in-addr.arpa", conf)
+        self.assertNotIn("ip6.arpa", conf)
+
+    def test_never_block_still_removes_from_the_block_list(self):
+        blocked, _ = db.compose(
+            self.CONFIG, {"ads.example", "house.example", "bad.small.oisd.nl"})
+        self.assertIn("ads.example", blocked)
+        self.assertNotIn("house.example", blocked)
+        self.assertNotIn("bad.small.oisd.nl", blocked)
+
+    def test_operator_allow_list_becomes_an_override(self):
+        db.ALLOW_FILE.write_text("good.ads.example\n")
+        blocked, allow = db.compose(self.CONFIG, {"ads.example"})
+        self.assertEqual(allow, {"good.ads.example"})
+        self.assertIn("ads.example", blocked)
+        self.assertIn("server=/good.ads.example/#",
+                      db.render_conf(blocked, allow, "test"))
+
+    def test_operator_block_list_is_merged_in(self):
+        db.BLOCK_FILE.write_text("extra.example\n")
+        blocked, _ = db.compose(self.CONFIG, {"ads.example"})
+        self.assertEqual(blocked, {"ads.example", "extra.example"})
+
+    def test_allow_list_beats_the_block_list(self):
+        db.ALLOW_FILE.write_text("contested.example\n")
+        db.BLOCK_FILE.write_text("contested.example\n")
+        blocked, _ = db.compose(self.CONFIG, set())
+        self.assertNotIn("contested.example", blocked)
+
+
+class SafeUrl(unittest.TestCase):
+    def test_credentials_and_tokens_are_stripped(self):
+        self.assertEqual(
+            db._safe_url("https://user:secret@lists.example/path?token=abc#frag"),
+            "https://lists.example/path")
+
+    def test_an_ordinary_url_is_unchanged(self):
+        self.assertEqual(db._safe_url("https://small.oisd.nl/dnsmasq2"),
+                         "https://small.oisd.nl/dnsmasq2")
+
+    def test_a_port_is_kept(self):
+        self.assertEqual(db._safe_url("https://lists.example:8443/l.txt"),
+                         "https://lists.example:8443/l.txt")
+
+
+class PauseAndResume(unittest.TestCase):
+    """Pausing twice used to copy the stub over the rollback copy, so resume
+    restored the stub and reported success with nothing blocked."""
+
+    def test_the_stash_is_a_different_file_from_the_rollback_copy(self):
+        self.assertNotEqual(db.PAUSED_CONF, db.PREVIOUS_CONF)
+
+    def test_blocked_count_reads_only_block_directives(self):
+        self.assertEqual(db._blocked_count(db.PAUSE_STUB), 0)
+        self.assertEqual(db._blocked_count(
+            "# comment\nserver=/a.example/#\nlocal=/b.example/\n"
+            "local=/c.example/\n"), 2)
 
 
 class SizeSanity(unittest.TestCase):
