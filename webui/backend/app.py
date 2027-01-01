@@ -1,11 +1,13 @@
 """Bardcastle Firewall dashboard API (phase 1, read-only, authenticated).
 
 A small FastAPI service that exposes read-only firewall state as JSON for the
-web dashboard. Read-only: there are no mutating endpoints. Data endpoints
-require a logged-in session. See webui/README.md for the design.
+web dashboard. Read-only: there are no mutating endpoints. Every endpoint
+requires a logged-in session except the two in PUBLIC_API_ROUTES, which the
+login screen itself has to reach. See webui/README.md for the design.
 """
 
 import asyncio
+import logging
 import os
 
 from fastapi import Depends, FastAPI, HTTPException, Request
@@ -32,13 +34,31 @@ app.add_middleware(
 
 _SPA_DIR = os.path.join(os.path.dirname(__file__), "..", "frontend", "dist")
 
+_log = logging.getLogger("uvicorn.error")
+
+# The complete set of API routes that may be reached without a session. The
+# login screen calls both before it has one: /api/authstate to find out whether
+# a password has been set at all, /api/login to get a session. Anything else
+# being on this list is a bug, and tests/test_webui_auth.py fails both if a
+# route escapes the dependency and if this declaration is widened to cover it.
+PUBLIC_API_ROUTES = frozenset({"/api/authstate", "/api/login"})
+
+# Failed-login throttle. Per source address, in the process; see auth.py.
+_throttle = auth.LoginThrottle()
+
 
 def require_auth(request: Request) -> None:
     if not request.session.get("auth"):
         raise HTTPException(status_code=401, detail="login required")
 
 
-# --- auth endpoints (unauthenticated) ---
+def _source(request: Request) -> str:
+    """Client address for throttling. No proxy sits in front of this service,
+    so request.client is the real peer and no forwarded header is trusted."""
+    return request.client.host if request.client else "unknown"
+
+
+# --- auth endpoints (unauthenticated: see PUBLIC_API_ROUTES) ---
 
 @app.get("/api/authstate")
 def authstate(request: Request) -> dict:
@@ -50,27 +70,58 @@ def authstate(request: Request) -> dict:
 
 @app.post("/api/login")
 async def login(request: Request) -> dict:
-    body = await request.json()
+    source = _source(request)
+    remaining = _throttle.locked_for(source)
+    if remaining:
+        raise HTTPException(
+            status_code=429,
+            detail="too many failed attempts",
+            headers={"Retry-After": str(int(remaining) + 1)},
+        )
+
+    try:
+        body = await request.json()
+    except ValueError:
+        body = {}
+    if not isinstance(body, dict):
+        body = {}
+
     if auth.verify_password(body.get("password", "")):
+        _throttle.record_success(source)
         request.session["auth"] = True
         return {"ok": True}
+
+    lockout = _throttle.record_failure(source)
+    _throttle.prune()
+    if lockout:
+        _log.warning("dashboard login locked out %s for %.0fs after %d failures",
+                     source, lockout, _throttle.limit)
+    # Charge every wrong guess the same wall-clock cost, so a trickle that
+    # never reaches the lockout is still slow. await, not sleep, so one
+    # attacker cannot stall the event loop for everyone else.
+    await asyncio.sleep(_throttle.delay)
     raise HTTPException(status_code=401, detail="invalid password")
 
 
-@app.post("/api/logout")
+# --- everything below requires a session ---
+
+_auth = [Depends(require_auth)]
+
+
+@app.post("/api/logout", dependencies=_auth)
 def logout(request: Request) -> dict:
     request.session.clear()
     return {"ok": True}
 
 
-@app.get("/api/health")
+@app.get("/api/health", dependencies=_auth)
 def health() -> dict:
+    """Liveness for an operator with a session, not for an external monitor.
+
+    systemd already knows whether the process is up; anything unauthenticated
+    here is a free confirmation to a scanner that something is listening.
+    """
     return {"ok": True}
-
-
-# --- data endpoints (require a session) ---
-
-_auth = [Depends(require_auth)]
 
 
 @app.get("/api/status", dependencies=_auth)
