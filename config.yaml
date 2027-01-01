@@ -35,6 +35,15 @@ configured:
 #   server_private_key: <generated>
 #   clients: []
 
+# DNS ad and tracker blocking (populated by 'bardcastle-fw dnsblock enable')
+# Off until explicitly enabled. 'bardcastle-fw dnsblock lists' shows the
+# choices; the always-allow and extra-block lists live in
+# /var/lib/bardcastle/dns-block/ so they survive updates and config renders.
+# dns_blocking:
+#   enabled: false
+#   list: oisd-small        # or oisd-big, hagezi-light, hagezi-normal
+#   custom_url: null        # an https URL, overrides 'list' when set
+
 # Hardening settings (populated by 'bardcastle-fw hardening apply')
 # hardening:
 #   ssh_user: admin
