@@ -310,11 +310,17 @@ def dnsblock_update_cmd(quiet):
 
 
 @dnsblock.command("status")
-def dnsblock_status_cmd():
+@click.option("--json", "as_json", is_flag=True,
+              help="Machine-readable output, used by the dashboard.")
+def dnsblock_status_cmd(as_json):
     """Show what is configured, what is active, and a live resolver check."""
     require_root()
-    from bardcastle.dns_blocking import show_status
-    show_status(load_config())
+    from bardcastle.dns_blocking import show_status, status_data
+    if as_json:
+        import json as _json
+        click.echo(_json.dumps(status_data(load_config())))
+    else:
+        show_status(load_config())
 
 
 @dnsblock.command("test")

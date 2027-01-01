@@ -1,0 +1,11 @@
+# Everything the test suite needs, in one environment, so
+#   python3 -m unittest discover -s tests
+# runs all of it. Workstation only: the appliance runs no tests.
+#
+# The CLI's own dependencies, because tests/test_dns_blocking.py imports
+# bardcastle.dns_blocking.
+-r ../requirements.txt
+# The dashboard's dependencies, because tests/test_webui_auth.py imports the
+# FastAPI app, plus httpx for starlette's TestClient.
+-r ../webui/backend/requirements.txt
+httpx>=0.27

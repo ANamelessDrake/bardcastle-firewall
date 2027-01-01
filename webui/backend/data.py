@@ -25,6 +25,23 @@ EVENTS_FILE = "/var/log/bardcastle/events.jsonl"
 NFT = "/usr/sbin/nft"
 WG = "/usr/bin/wg"
 CSCLI = "/usr/bin/cscli"
+FW = "/usr/local/bin/bardcastle-fw"
+
+# The only dnsblock actions the dashboard may trigger, mapped to the exact
+# argument vectors in webui/sudoers/bardcastle-web. Anything not in this table
+# is rejected before sudo is reached, so a new subcommand cannot become
+# reachable from the web by accident, and a bad action name never becomes part
+# of a command line.
+DNSBLOCK_ACTIONS = {
+    "enable": [FW, "dnsblock", "enable"],
+    "disable": [FW, "dnsblock", "disable"],
+    "pause": [FW, "dnsblock", "pause"],
+    "resume": [FW, "dnsblock", "resume"],
+    "update": [FW, "dnsblock", "update", "--quiet"],
+}
+
+# Preset names are likewise a fixed set, not interpolated from the request.
+DNSBLOCK_PRESETS = ("oisd-small", "oisd-big", "hagezi-light", "hagezi-normal")
 
 # "query[A] www.example.com from 10.0.1.129"
 _QUERY_RE = re.compile(r"query\[(\w+)\]\s+(\S+)\s+from\s+(\S+)")
@@ -348,3 +365,50 @@ def get_events(limit: int = 50) -> list:
         except json.JSONDecodeError:
             continue
     return events[-limit:][::-1]
+
+
+# --- DNS blocking -----------------------------------------------------------
+
+def get_dns_blocking() -> dict:
+    """Current state of DNS ad and tracker blocking.
+
+    One allowlisted command rather than reading the files directly: state.json
+    is 0600 and the generated list is root-owned, and widening either so an
+    unprivileged service can read them is a worse trade than one exact
+    read-only sudoers entry.
+    """
+    r = _sudo([FW, "dnsblock", "status", "--json"])
+    if not r or r.returncode != 0:
+        return {"available": False,
+                "reason": "dnsblock status is not available"}
+    try:
+        data = json.loads(r.stdout)
+    except json.JSONDecodeError:
+        return {"available": False, "reason": "unreadable status output"}
+    data["available"] = True
+    return data
+
+
+def run_dnsblock(action: str, preset: str | None = None) -> dict:
+    """Run one allowlisted dnsblock action. Returns the result, never raises.
+
+    The command is looked up in a table, never built from the request, so the
+    only thing the caller controls is which of a handful of fixed argument
+    vectors runs.
+    """
+    if action == "use-list":
+        if preset not in DNSBLOCK_PRESETS:
+            return {"ok": False, "error": f"unknown list: {preset}"}
+        cmd = [FW, "dnsblock", "use-list", preset]
+    elif action in DNSBLOCK_ACTIONS:
+        cmd = DNSBLOCK_ACTIONS[action]
+    else:
+        return {"ok": False, "error": f"unknown action: {action}"}
+
+    r = _sudo(cmd)
+    if r is None:
+        return {"ok": False, "error": "bardcastle-fw is not installed"}
+    output = ((r.stdout or "") + (r.stderr or "")).strip()
+    if r.returncode != 0:
+        return {"ok": False, "error": output[:500] or f"exit {r.returncode}"}
+    return {"ok": True, "output": output[:2000]}

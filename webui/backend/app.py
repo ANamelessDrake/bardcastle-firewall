@@ -9,6 +9,7 @@ login screen itself has to reach. See webui/README.md for the design.
 import asyncio
 import logging
 import os
+import threading
 
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import StreamingResponse
@@ -60,6 +61,23 @@ def _locked_out(remaining: float) -> HTTPException:
     )
 
 
+def require_csrf(request: Request) -> None:
+    """Guard every state-changing request.
+
+    Checked in addition to require_auth, never instead of it. Also rejects a
+    cross-origin request outright when the browser sends an Origin header,
+    which costs nothing here because the dashboard and its API are the same
+    origin by construction.
+    """
+    origin = request.headers.get("origin")
+    if origin:
+        expected = f"{request.url.scheme}://{request.url.netloc}"
+        if origin != expected:
+            raise HTTPException(status_code=403, detail="cross-origin request")
+    if not auth.csrf_ok(request.session, request.headers.get("x-csrf-token")):
+        raise HTTPException(status_code=403, detail="missing or stale CSRF token")
+
+
 def _source(request: Request) -> str:
     """Client address for throttling. No proxy sits in front of this service,
     so request.client is the real peer and no forwarded header is trusted."""
@@ -70,9 +88,18 @@ def _source(request: Request) -> str:
 
 @app.get("/api/authstate")
 def authstate(request: Request) -> dict:
+    authenticated = bool(request.session.get("auth"))
+    # Mint lazily as well as at login, so a session created before CSRF
+    # protection existed still gets a token instead of silently failing every
+    # mutation.
+    if authenticated and not request.session.get("csrf"):
+        request.session["csrf"] = auth.new_csrf_token()
     return {
-        "authenticated": bool(request.session.get("auth")),
+        "authenticated": authenticated,
         "password_set": auth.password_is_set(),
+        # Readable only by whoever holds the session cookie, and no CORS
+        # headers are configured, so a cross-site page cannot read the reply.
+        "csrf_token": request.session.get("csrf") if authenticated else None,
     }
 
 
@@ -106,7 +133,8 @@ async def login(request: Request) -> dict:
     if auth.verify_password(body.get("password", "")):
         _throttle.record_success(source)  # clears the attempt counted above
         request.session["auth"] = True
-        return {"ok": True}
+        request.session["csrf"] = auth.new_csrf_token()
+        return {"ok": True, "csrf_token": request.session["csrf"]}
 
     _throttle.prune()
     if lockout:
@@ -122,9 +150,12 @@ async def login(request: Request) -> dict:
 # --- everything below requires a session ---
 
 _auth = [Depends(require_auth)]
+# Every state-changing endpoint carries both guards. /api/login cannot: it is
+# what issues the token.
+_mutating = [Depends(require_auth), Depends(require_csrf)]
 
 
-@app.post("/api/logout", dependencies=_auth)
+@app.post("/api/logout", dependencies=_mutating)
 def logout(request: Request) -> dict:
     request.session.clear()
     return {"ok": True}
@@ -186,6 +217,56 @@ def dns_host(ip: str) -> dict:
 @app.get("/api/ids", dependencies=_auth)
 def ids() -> dict:
     return data.get_ids()
+
+
+@app.get("/api/dnsblock", dependencies=_auth)
+def dnsblock() -> dict:
+    return data.get_dns_blocking()
+
+
+# --- the only state-changing endpoint ---------------------------------------
+#
+# Everything else in this API is a read, deliberately, and that is still the
+# rule for system state: the firewall, the VPN and the network stay CLI-only.
+# This one exists because an ad-blocking switch nobody can reach from the
+# dashboard is a switch nobody uses. It is narrow on purpose: a fixed set of
+# actions, each mapping to an exact sudoers entry, none of which accepts a
+# path, a URL or a domain name.
+
+# One action at a time. An update downloads a list and restarts dnsmasq; two
+# of them interleaving would have one restart land while the other is still
+# swapping files.
+_dnsblock_lock = threading.Lock()
+
+
+@app.post("/api/dnsblock/action", dependencies=_mutating)
+def dnsblock_action(request: Request, body: dict) -> dict:
+    """Run one allowlisted dnsblock action.
+
+    Defined with def, not async def, so Starlette runs it in a worker thread:
+    the underlying command can take seconds and would otherwise block the
+    event loop for every other client.
+    """
+    action = str(body.get("action", ""))
+    preset = body.get("list")
+    preset = str(preset) if preset is not None else None
+
+    if not _dnsblock_lock.acquire(blocking=False):
+        raise HTTPException(status_code=409,
+                            detail="another DNS blocking change is running")
+    try:
+        result = data.run_dnsblock(action, preset)
+    finally:
+        _dnsblock_lock.release()
+
+    if not result.get("ok"):
+        _log.warning("dashboard dnsblock %s from %s failed: %s",
+                     action, _source(request), result.get("error"))
+        raise HTTPException(status_code=400,
+                            detail=result.get("error", "failed"))
+    _log.info("dashboard dnsblock %s from %s", action, _source(request))
+    return {"ok": True, "output": result.get("output", ""),
+            "status": data.get_dns_blocking()}
 
 
 @app.get("/api/events/stream", dependencies=_auth)

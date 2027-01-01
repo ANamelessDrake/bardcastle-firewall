@@ -9,13 +9,42 @@ export async function getJSON(path) {
   return res.json()
 }
 
+// The API requires a CSRF token on every state-changing request. It is issued
+// at login and returned by /api/authstate, and is held here rather than passed
+// through the component tree so every caller gets it without having to know
+// about it.
+let csrfToken = null
+
+export function setCsrfToken(token) {
+  csrfToken = token || null
+}
+
 export async function postJSON(path, body) {
+  const headers = { 'Content-Type': 'application/json' }
+  if (csrfToken) headers['X-CSRF-Token'] = csrfToken
   const res = await fetch(path, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers,
     body: JSON.stringify(body || {}),
   })
   return res
+}
+
+// A POST whose reply matters, for the dashboard's few controls. Returns the
+// parsed body on success and throws the API's own message on failure, so the
+// caller can show why rather than a generic failure.
+export async function postAction(path, body) {
+  const res = await postJSON(path, body)
+  let payload = null
+  try {
+    payload = await res.json()
+  } catch {
+    payload = null
+  }
+  if (!res.ok) {
+    throw new Error(payload?.detail || `HTTP ${res.status}`)
+  }
+  return payload
 }
 
 export function humanBytes(n) {

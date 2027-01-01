@@ -1,7 +1,13 @@
 # Bardcastle Firewall - Web Dashboard (phase 1)
 
-Phase 1 of the design in `docs/web-ui-design.md`: a **local, read-only**
-dashboard served from the firewall on the LAN and VPN. No cloud, no mutations.
+Phase 1 of the design in `docs/web-ui-design.md`: a **local** dashboard served
+from the firewall on the LAN and VPN. No cloud.
+
+Read-only for system state, which is still the rule: the firewall, the VPN, the
+network and DHCP are managed from the CLI and have no write path here. The one
+exception is the ad and tracker blocking switch, which exists because a control
+nobody can reach from the dashboard is a control nobody uses. See "State
+changes" below for how narrow that surface is.
 
 Status: **in progress** (backend spike). See the checklist below.
 
@@ -87,6 +93,8 @@ declared as `PUBLIC_API_ROUTES` in `app.py` and pinned by the tests.
 - `GET /api/dns/host?ip=<ip>` - one host's DNS detail: totals, top domains,
   query types, and recent queries (click a host in the UI to open this)
 - `GET /api/ids` - CrowdSec active bans and recent alerts (with source country)
+- `GET /api/dnsblock` - ad and tracker blocking state, with a live resolver check
+- `POST /api/dnsblock/action` - the only state-changing endpoint; see below
 - `GET /api/events?limit=N` - recent structured events (backlog)
 - `GET /api/events/stream` - Server-Sent Events live event feed
 
@@ -103,6 +111,41 @@ sudo bardcastle-fw webui set-password
 Then browse to `https://<lan-ip>/` (accept the self-signed cert warning once).
 The build machine's `build-iso.sh` compiles the SPA into the ISO, so the
 appliance serves static files with no Node installed.
+
+## State changes
+
+`POST /api/dnsblock/action` is the only endpoint that changes anything, and it
+is deliberately narrow:
+
+- The request never contributes to a command line. It names one of five fixed
+  actions (`enable`, `disable`, `pause`, `resume`, `update`) or `use-list` with
+  one of four named presets, and those map to exact argument vectors in a table
+  in `data.py`. Anything else is rejected before `sudo` is reached.
+- Each of those commands is a separate, complete line in
+  `webui/sudoers/bardcastle-web`, with no wildcards. A
+  `bardcastle-fw dnsblock *` entry would grant every present and future
+  subcommand, including any later one that takes a path or a URL.
+- `dnsblock allow` and `dnsblock block` are **not** exposed, because they take
+  an operator-supplied domain, which would need a wildcard or an entry per
+  domain. They stay on the CLI; the dashboard shows those list sizes only.
+- Reading the state also goes through one exact read-only entry
+  (`dnsblock status --json`), rather than letting the service user read
+  `state.json` (mode 0600) and the root-owned generated list.
+
+### CSRF
+
+Because the API now changes state, every state-changing request needs a CSRF
+token. `SameSite=lax` already stops a cross-site form POST from carrying the
+session cookie, but that is one browser behaviour standing between a logged-in
+operator and a request that changes the house's DNS policy.
+
+- The token is issued at login and returned by `GET /api/authstate`, so a
+  session created before this existed gets one rather than silently failing.
+- It is sent as `X-CSRF-Token`; `api.js` attaches it to every `POST`.
+- A request whose `Origin` header does not match is refused outright, which
+  costs nothing because the dashboard and its API are the same origin.
+- `POST /api/logout` carries the same guard, so the rule is uniform: a `POST`
+  either requires a token or is `/api/login`, which is what issues one.
 
 ## Checklist (phase 1)
 
@@ -124,8 +167,13 @@ appliance serves static files with no Node installed.
 - [x] Reinstall-deployable: first-boot installs and enables the service.
 - [x] SSE live event feed; per-client VPN liveness; DNS-query, bandwidth,
       and IDS/attacks panels.
+- [x] Ad and tracker blocking panel: status with a live resolver check, on/off
+      switch, pause/resume, update now, and a preset picker. The only write
+      path in the API, behind CSRF and an enumerated sudoers allowlist.
 
 ## Non-goals (phase 1)
 
-No mutations, no cloud, no WAN exposure. Management stays in the CLI. See
-`docs/web-ui-design.md` sections 5, 6, and 16.
+No cloud, no WAN exposure, and no write path to system state: the firewall, the
+VPN, the network and DHCP stay CLI-only. The ad-blocking switch is the single,
+deliberate exception, scoped as described above. See `docs/web-ui-design.md`
+sections 5, 6, and 16.
