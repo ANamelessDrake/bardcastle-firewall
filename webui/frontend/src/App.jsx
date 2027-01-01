@@ -1,5 +1,5 @@
 import { createContext, useContext, useEffect, useRef, useState, useCallback } from 'react'
-import { getJSON, postJSON, humanBytes, uptime, ago } from './api.js'
+import { getJSON, postJSON, postAction, setCsrfToken, humanBytes, uptime, ago } from './api.js'
 
 // Lets any panel open the per-host DNS drill-down without prop drilling.
 const HostContext = createContext(() => {})
@@ -28,7 +28,15 @@ function Login({ onSuccess, noPassword }) {
     setError(null)
     const res = await postJSON('/api/login', { password })
     setBusy(false)
-    if (res.ok) onSuccess()
+    if (res.ok) {
+      try {
+        const body = await res.clone().json()
+        setCsrfToken(body.csrf_token)
+      } catch {
+        // checkAuth re-reads it from /api/authstate in a moment anyway.
+      }
+      onSuccess()
+    }
     else if (res.status === 429) {
       // Locked out after repeated failures. Saying so matters: otherwise a
       // correct password is rejected for 15 minutes with no explanation.
@@ -87,7 +95,7 @@ function usePoll(path, intervalMs = 8000) {
     return () => clearInterval(id)
   }, [refresh, intervalMs])
 
-  return { data, error, loading }
+  return { data, error, loading, refresh }
 }
 
 function Panel({ title, error, loading, wide, children }) {
@@ -304,6 +312,142 @@ function DnsPanel() {
           </table>
         </div>
       </div>
+    </Panel>
+  )
+}
+
+function DnsBlockPanel() {
+  const { data, error, loading, refresh } = usePoll('/api/dnsblock', 30000)
+  const [busy, setBusy] = useState(null)
+  const [actionError, setActionError] = useState(null)
+  const [preset, setPreset] = useState('')
+
+  // Keep the picker on whatever is configured until the operator changes it.
+  useEffect(() => { if (data?.list) setPreset(data.list) }, [data?.list])
+
+  async function act(action, list) {
+    // Disabling throws the list away and unschedules the nightly refresh, so
+    // it is the one action worth asking about.
+    if (action === 'disable' &&
+        !window.confirm('Turn off ad and tracker blocking? The list and the nightly update will be removed.')) {
+      return
+    }
+    setBusy(action)
+    setActionError(null)
+    try {
+      await postAction('/api/dnsblock/action', { action, list })
+      refresh()
+    } catch (e) {
+      setActionError(e.message)
+      refresh()
+    } finally {
+      setBusy(null)
+    }
+  }
+
+  if (data?.available === false) {
+    return (
+      <Panel title="Ad and tracker blocking" error={error} loading={loading}>
+        <div className="msg muted">{data.reason || 'not available'}</div>
+      </Panel>
+    )
+  }
+
+  const enabled = !!data?.enabled
+  const paused = !!data?.paused
+  const live = data?.live_check || {}
+  const state = !enabled ? 'off' : paused ? 'paused' : 'active'
+  const stateClass = state === 'active' ? 'ok' : state === 'paused' ? 'warn' : 'muted'
+  const working = busy !== null
+
+  return (
+    <Panel title="Ad and tracker blocking" error={error} loading={loading}>
+      {/* Flat spans: .kv is a two-column grid styled on nth-child(odd/even). */}
+      <div className="kv">
+        <span>Status</span>
+        <span className={stateClass}>
+          {state === 'active' ? `blocking ${(data?.entries || 0).toLocaleString()} domains`
+            : state === 'paused' ? 'paused, nothing blocked'
+            : 'off'}
+        </span>
+        <span>List</span>
+        <span>{data?.list || '-'}</span>
+        <span>Last update</span>
+        <span>{data?.updated ? ago(Date.parse(data.updated) / 1000) : 'never'}</span>
+        <span>Nightly refresh</span>
+        <span>{data?.scheduled ? '03:00' : 'not scheduled'}</span>
+        <span>Always allowed</span>
+        <span>{data?.allow_entries ?? 0}</span>
+        <span>Extra blocked</span>
+        <span>{data?.block_entries ?? 0}</span>
+      </div>
+
+      {/* A live query, so this reports what the resolver is doing rather than
+          what the configuration says it should be doing. */}
+      {enabled && live.domain && (
+        <div className={`msg ${live.blocked ? 'ok' : 'err'}`}>
+          {live.blocked
+            ? `Verified: a sample blocked domain returns NXDOMAIN.`
+            : `The resolver is not blocking its own sample domain. The list may not be loaded.`}
+        </div>
+      )}
+
+      {actionError && <div className="msg err">{actionError}</div>}
+
+      <div className="actions">
+        {!enabled ? (
+          <button className="primary" disabled={working}
+                  onClick={() => act('enable')}>
+            {busy === 'enable' ? 'Enabling...' : 'Turn on'}
+          </button>
+        ) : (
+          <>
+            {paused ? (
+              <button className="primary" disabled={working}
+                      onClick={() => act('resume')}>
+                {busy === 'resume' ? 'Resuming...' : 'Resume'}
+              </button>
+            ) : (
+              <button disabled={working} onClick={() => act('pause')}>
+                {busy === 'pause' ? 'Pausing...' : 'Pause'}
+              </button>
+            )}
+            <button disabled={working || paused} onClick={() => act('update')}>
+              {busy === 'update' ? 'Updating...' : 'Update now'}
+            </button>
+            <button className="danger" disabled={working}
+                    onClick={() => act('disable')}>
+              {busy === 'disable' ? 'Turning off...' : 'Turn off'}
+            </button>
+          </>
+        )}
+      </div>
+
+      {enabled && (
+        <div className="actions">
+          <select value={preset} disabled={working}
+                  onChange={(e) => setPreset(e.target.value)}>
+            {(data?.presets || []).map((p) => (
+              <option key={p.name} value={p.name}>
+                {p.name} ({p.expect.toLocaleString()} domains)
+              </option>
+            ))}
+          </select>
+          <button disabled={working || !preset || preset === data?.list}
+                  onClick={() => act('use-list', preset)}>
+            {busy === 'use-list' ? 'Switching...' : 'Switch list'}
+          </button>
+        </div>
+      )}
+
+      {enabled && (
+        <div className="msg muted small">
+          {(data?.presets || []).find((p) => p.name === preset)?.description}
+          {' '}Always-allow and extra-block entries are managed with{' '}
+          <code>bardcastle-fw dnsblock allow</code> and{' '}
+          <code>bardcastle-fw dnsblock block</code>.
+        </div>
+      )}
     </Panel>
   )
 }
@@ -579,7 +723,9 @@ export default function App() {
   const [host, setHost] = useState(null) // selected host for the DNS modal
 
   const checkAuth = useCallback(() => {
-    getJSON('/api/authstate').then(setAuth).catch(() => setAuth({ authenticated: false }))
+    getJSON('/api/authstate')
+      .then((d) => { setCsrfToken(d.csrf_token); setAuth(d) })
+      .catch(() => setAuth({ authenticated: false }))
   }, [])
 
   useEffect(() => { checkAuth() }, [checkAuth])
@@ -590,6 +736,7 @@ export default function App() {
 
   async function logout() {
     await postJSON('/api/logout', {})
+    setCsrfToken(null)
     setAuth({ authenticated: false, password_set: true })
   }
 
@@ -618,6 +765,7 @@ export default function App() {
           <FirewallPanel />
           <VpnPanel />
           <DnsPanel />
+        <DnsBlockPanel />
           <LeasesPanel />
           <EventsPanel />
         </main>

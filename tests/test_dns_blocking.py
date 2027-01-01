@@ -250,6 +250,20 @@ class SafeUrl(unittest.TestCase):
                          "https://lists.example:8443/l.txt")
 
 
+class UrlNeverPrintedRaw(unittest.TestCase):
+    """Output from these commands reaches cron mail, the journal and, via the
+    dashboard's action endpoint, a browser. A custom_url can carry credentials,
+    so no code path may print it unsanitised."""
+
+    def test_no_call_site_prints_the_raw_url(self):
+        source = (Path(db.__file__)).read_text()
+        offenders = [line.strip() for line in source.splitlines()
+                     if "click.echo" in line and "{url}" in line
+                     and "_safe_url" not in line]
+        self.assertEqual(offenders, [],
+                         f"raw URL printed at: {offenders}")
+
+
 class PauseAndResume(unittest.TestCase):
     """Pausing twice used to copy the stub over the rollback copy, so resume
     restored the stub and reported success with nothing blocked."""

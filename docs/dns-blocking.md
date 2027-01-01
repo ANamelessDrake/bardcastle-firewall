@@ -146,6 +146,25 @@ sudo bardcastle-fw dnsblock disable          # off, remove the list and the cron
 `allow` and `block` write to the files under `/var/lib` and take effect at the
 next `update`.
 
+## From the dashboard
+
+The dashboard has a panel for this, which is the same engine behind a switch:
+
+- status, including a **live resolver query** so it reports what DNS is
+  actually doing rather than what the configuration says it should do
+- turn on and off, pause and resume, update now
+- a preset picker
+
+Two things it deliberately cannot do. It cannot add an always-allow or an
+extra-block entry, because those take a domain name and permitting that through
+`sudo` needs either a wildcard or an entry per domain; use the CLI, and the
+panel shows the list sizes. And it cannot set a `custom_url`, for the same
+reason.
+
+Each control maps to one exact, complete command line in the dashboard's
+sudoers allowlist, and the request selects from a fixed table rather than
+contributing to a command. See `webui/README.md` for the detail.
+
 ## When something breaks
 
 A site misbehaving after you turn this on is usually one domain, not the

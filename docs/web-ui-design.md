@@ -203,8 +203,32 @@ Maps directly onto data the system already produces:
 - **Events:** live feed from `events.jsonl`.
 - **DDNS:** current record vs public IP.
 
+- **Ad and tracker blocking:** state with a live resolver check, plus the
+  controls described below.
+
 Risk: low. Worst case of a compromise is disclosure of LAN metadata (which is
-already visible to anyone on the LAN). No mutation path exists in phase 1.
+already visible to anyone on the LAN), plus the ability to turn ad and tracker
+blocking on or off.
+
+One mutation path exists, added after this document was first written: the ad
+and tracker blocking switch. A control nobody can reach from the dashboard is a
+control nobody uses, and this one is cheap to make safe because every action is
+a fixed command that takes no path, URL or domain name. It is scoped as
+follows, and nothing else in the API writes:
+
+- A single endpoint, `POST /api/dnsblock/action`, authenticated and behind a
+  per-session CSRF token plus an Origin check.
+- The request names one of five fixed actions, or a preset from a closed set of
+  four. It never contributes to a command line; it selects an argument vector
+  from a table.
+- Each permitted command is enumerated in the sudoers file as a complete line,
+  with no wildcards.
+- `dnsblock allow` and `dnsblock block` are excluded, because they take a
+  domain name and would need a wildcard.
+
+Everything in the original list above stays read-only. The firewall, the VPN,
+the network and DHCP still have no write path, and phase 2 below is still the
+route for any of those.
 
 ### Phase 2: guarded management (separate decision)
 

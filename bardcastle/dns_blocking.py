@@ -456,7 +456,9 @@ def _download(url: str, destination: Path) -> bool:
     """Fetch a list over HTTPS. Same curl flags as the IP blocklist feeds."""
     destination.parent.mkdir(parents=True, exist_ok=True)
     if not url.lower().startswith("https://"):
-        click.echo(f"Refusing a non-HTTPS list URL: {url}")
+        # Sanitised: a custom_url can carry credentials, and this output
+        # reaches cron mail, the journal and the dashboard.
+        click.echo(f"Refusing a non-HTTPS list URL: {_safe_url(url)}")
         return False
     result = run_cmd(["curl", "-fsS", "-L", "--retry", "2", "--max-time", "120",
                       "--proto", "=https", "-o", str(destination), url],
@@ -513,7 +515,7 @@ def update(config: dict, quiet: bool = False) -> dict:
     label, url = _source_for(config)
     download_path = DOWNLOAD_DIR / "list.txt"
     if not quiet:
-        click.echo(f"Downloading {label} from {url}")
+        click.echo(f"Downloading {label} from {_safe_url(url)}")
     if not _download(url, download_path):
         emit_event("blocklist_update", {
             "source": "dns", "status": "failed", "reason": "download failed",
@@ -797,7 +799,7 @@ def show_status(config: dict) -> None:
     click.echo(f"  {'Enabled':<22} {'yes' if enabled else 'no'}")
     click.echo(f"  {'List':<22} {label}")
     if enabled:
-        click.echo(f"  {'Source':<22} {url}")
+        click.echo(f"  {'Source':<22} {_safe_url(url)}")
     click.echo(f"  {'Active config':<22} "
                f"{ACTIVE_CONF if ACTIVE_CONF.exists() else '(absent)'}")
     click.echo(f"  {'Domains blocked':<22} {state.get('entries', 0)}")
