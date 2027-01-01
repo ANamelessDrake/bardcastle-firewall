@@ -58,6 +58,24 @@ def verify_password(password: str) -> bool:
     return hmac.compare_digest(digest, data["hash"])
 
 
+def new_csrf_token() -> str:
+    """A per-session token for state-changing requests.
+
+    SameSite=lax already stops a cross-site form POST carrying the session
+    cookie, but it is one browser behaviour standing between a logged-in
+    operator and a request that changes the firewall's DNS policy. A token the
+    attacker's page cannot read is a second, independent barrier.
+    """
+    return secrets.token_urlsafe(32)
+
+
+def csrf_ok(session: dict, provided: str | None) -> bool:
+    expected = session.get("csrf")
+    if not expected or not provided:
+        return False
+    return hmac.compare_digest(expected, provided)
+
+
 class LoginThrottle:
     """Per-source failed-login limiter.
 

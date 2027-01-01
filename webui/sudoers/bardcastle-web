@@ -1,5 +1,40 @@
-# Allow the dashboard service user to run only these read-only commands as
-# root. Installed to /etc/sudoers.d/bardcastle-web (mode 0440) by
-# webui/install.sh. Keep this list minimal; it is the dashboard's entire
-# privileged surface.
-bardcastle-web ALL=(root) NOPASSWD: /usr/sbin/nft -j list ruleset, /usr/bin/wg show wg0 dump, /usr/bin/cscli decisions list -o json, /usr/bin/cscli alerts list -o json
+# Allow the dashboard service user to run only these commands as root.
+# Installed to /etc/sudoers.d/bardcastle-web (mode 0440) by webui/install.sh.
+# Keep this list minimal; it is the dashboard's entire privileged surface.
+#
+# Every entry is a complete command line. sudo matches the whole argument
+# vector, so nothing here can be invoked with different arguments. There are
+# deliberately no wildcards: a single "bardcastle-fw dnsblock *" would grant
+# every present and future dnsblock subcommand, including any later one that
+# takes a path or a URL.
+#
+# Read-only system state, for the dashboard's panels.
+Cmnd_Alias BARDCASTLE_READS = \
+    /usr/sbin/nft -j list ruleset, \
+    /usr/bin/wg show wg0 dump, \
+    /usr/bin/cscli decisions list -o json, \
+    /usr/bin/cscli alerts list -o json, \
+    /usr/local/bin/bardcastle-fw dnsblock status --json
+
+# DNS blocking controls, reachable from the dashboard's switch and preset
+# picker. These change state, which is new: every entry above is a read. They
+# are safe to expose because each is a fixed command that acts only on this
+# feature, validates its own input, and cannot be handed a path, a URL or a
+# domain name.
+#
+# Notably absent: "dnsblock allow" and "dnsblock block", which take an operator
+# supplied domain. Permitting those needs either a wildcard or one entry per
+# domain, so they stay on the CLI and the dashboard shows those lists
+# read-only.
+Cmnd_Alias BARDCASTLE_DNSBLOCK = \
+    /usr/local/bin/bardcastle-fw dnsblock enable, \
+    /usr/local/bin/bardcastle-fw dnsblock disable, \
+    /usr/local/bin/bardcastle-fw dnsblock pause, \
+    /usr/local/bin/bardcastle-fw dnsblock resume, \
+    /usr/local/bin/bardcastle-fw dnsblock update --quiet, \
+    /usr/local/bin/bardcastle-fw dnsblock use-list oisd-small, \
+    /usr/local/bin/bardcastle-fw dnsblock use-list oisd-big, \
+    /usr/local/bin/bardcastle-fw dnsblock use-list hagezi-light, \
+    /usr/local/bin/bardcastle-fw dnsblock use-list hagezi-normal
+
+bardcastle-web ALL=(root) NOPASSWD: BARDCASTLE_READS, BARDCASTLE_DNSBLOCK

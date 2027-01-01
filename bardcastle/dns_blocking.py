@@ -737,6 +737,56 @@ def setup_cron() -> None:
     _atomic_write(CRON_FILE, content, mode=0o644)
 
 
+def status_data(config: dict) -> dict:
+    """Everything the dashboard and the CLI need, in one shape.
+
+    The dashboard reaches this through a single exact sudoers entry
+    (`dnsblock status --json`) rather than reading the files itself: state.json
+    is 0600 and the generated list is root-owned, and widening either to let an
+    unprivileged service read them is a worse trade than one allowlisted
+    read-only command.
+    """
+    settings = config.get("dns_blocking", {})
+    state = read_state()
+    label, url = _source_for(config)
+
+    sample = None
+    if ACTIVE_CONF.exists():
+        for line in ACTIVE_CONF.read_text().splitlines():
+            if line.startswith("local=/"):
+                sample = line.split("/")[1]
+                break
+
+    rcode = dns_rcode(sample) if sample else None
+    return {
+        "enabled": bool(settings.get("enabled")),
+        "list": label,
+        "url": _safe_url(url),
+        "active": ACTIVE_CONF.exists(),
+        "paused": bool(state.get("paused")),
+        "entries": state.get("entries", 0),
+        "updated": state.get("updated"),
+        "rejected": state.get("rejected", 0),
+        "allow_entries": len(read_domain_file(ALLOW_FILE)),
+        "block_entries": len(read_domain_file(BLOCK_FILE)),
+        "scheduled": CRON_FILE.exists(),
+        "allow_file": str(ALLOW_FILE),
+        "block_file": str(BLOCK_FILE),
+        "presets": [
+            {"name": name, "description": preset["description"],
+             "expect": preset["expect"], "default": name == DEFAULT_PRESET}
+            for name, preset in sorted(PRESETS.items())
+        ],
+        # A live query, so the dashboard reports what the resolver is doing
+        # rather than what the config says it should be doing.
+        "live_check": {
+            "domain": sample,
+            "rcode": rcode,
+            "blocked": None if rcode is None else rcode == 3,
+        },
+    }
+
+
 def show_status(config: dict) -> None:
     settings = config.get("dns_blocking", {})
     state = read_state()
