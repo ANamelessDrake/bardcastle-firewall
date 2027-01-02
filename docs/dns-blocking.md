@@ -141,10 +141,16 @@ sudo bardcastle-fw dnsblock update           # re-fetch and apply
 sudo bardcastle-fw dnsblock pause            # stop blocking, keep the list
 sudo bardcastle-fw dnsblock resume           # put it back
 sudo bardcastle-fw dnsblock disable          # off, remove the list and the cron job
+sudo bardcastle-fw dnsblock stats            # how many ads and trackers blocked
+sudo bardcastle-fw dnsblock sample           # fold new log lines in (cron runs this)
 ```
 
 `allow` and `block` write to the files under `/var/lib` and take effect at the
 next `update`.
+
+`sample` is normally left to cron. Run it by hand to see the counters move
+without waiting up to five minutes. There is no `unallow`: remove the line from
+`/var/lib/bardcastle/dns-block/allow.txt` and run `update`.
 
 ## From the dashboard
 
@@ -205,12 +211,63 @@ To undo everything, `disable` removes the generated list and the nightly job.
 Your `allow.txt` and `block.txt` are left alone, so re-enabling restores your
 choices.
 
+## Counting what was blocked
+
+`bardcastle-fw dnsblock stats` and the dashboard both report how many ads and
+trackers have been blocked. dnsmasq has no counter for this, so the numbers are
+derived from its log, and the design is shaped entirely by keeping that cheap
+and private.
+
+A blocked answer logs one line:
+
+```
+config ads.yahoo.com is NXDOMAIN
+```
+
+The client that asked appears on a separate line (`query[A] ads.yahoo.com from
+10.0.1.143`). The sampler reads the first kind and decides a yes or no; the
+domain is never written anywhere.
+
+| Concern | How it is handled |
+|---|---|
+| Cost of counting | `journalctl --after-cursor` reads only entries added since the last run, so cost tracks new traffic, not journal size. A five minute window measured 152 ms. |
+| Double counting | The journald cursor is stored in the database. A cursor the journal has rotated past is reported as a gap rather than silently restarting from the beginning. |
+| False positives | dnsmasq also answers NXDOMAIN from config for reverse zones and for the site's own domain. Those are excluded, so a typo'd local hostname is not counted as a blocked tracker. |
+| Retention | Counts are aggregated into hourly rows in SQLite and kept indefinitely. A decade of rows is well under a megabyte. |
+| Silent failure | If the log format changes or query logging is turned off, the sampler reads lines and matches none. `status` reports that rather than showing a total that has quietly frozen. |
+
+The store is `/var/lib/bardcastle/dns-block/stats.db` (SQLite, mode 0600, via
+Python's stdlib `sqlite3`, so no new dependency). vnstat on the same appliance
+already keeps its bandwidth counters in SQLite.
+
+`*/5 * * * *` in `/etc/cron.d/bardcastle-dns-block` runs the sampler. It is
+installed by `dnsblock enable` alongside the nightly refresh.
+
 ## Privacy
 
-This does not turn on per-device query logging, and it does not record which
-device asked for what. The appliance's existing `log-queries` setting is
-untouched and unrelated. If per-device blocking statistics are wanted later,
-that is a separate change with its own decision about what gets stored.
+The counters store no identity. No table has a column for a domain, an IP, a
+MAC or a hostname, and a test reads the database file's raw bytes to confirm
+none leaked in.
+
+The raw journal is a different matter, and is not this feature's doing. The
+appliance sets `log-queries` in `templates/dnsmasq.conf.j2`, so dnsmasq records
+the domain every client looked up together with the client IP. That predates
+ad blocking. What bounds it is `monitoring.journal_max_retention`, default 30
+days; before that setting existed the journal was capped only by size, so the
+retained window was however long the logs took to fill, which measured about 27
+days and 6.3 GB.
+
+The split is deliberate:
+
+- **Aggregates: kept indefinitely.** Tiny, and carry no per-device detail.
+- **Raw logs: 30 days.** Bounded by age, not only by size.
+
+Keeping the numbers in a database is what makes it safe to keep the logs short:
+the lifetime total no longer depends on the logs still being there.
+
+Turning `log-queries` off removes the per-device history entirely. The counters
+then report nothing, because there is no other source for them. That trade is
+the operator's to make, and the comment beside the setting says so.
 
 ## Testing
 

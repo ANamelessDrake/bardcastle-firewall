@@ -323,6 +323,58 @@ def dnsblock_status_cmd(as_json):
         show_status(load_config())
 
 
+@dnsblock.command("sample")
+@click.option("--quiet", is_flag=True, help="No output unless something fails.")
+@click.option("--since", default=None,
+              help="Seed the first run from this far back, e.g. '7 days ago'. "
+                   "Only used when no position has been recorded yet; reading "
+                   "a long window is slow on a busy appliance.")
+def dnsblock_sample_cmd(quiet, since):
+    """Fold new log entries into the blocked counters. Run by cron."""
+    require_root()
+    from bardcastle import dns_stats
+    result = dns_stats.sample(load_config(), since=since)
+    if not quiet:
+        click.echo(f"Read {result['read']} new log lines, "
+                   f"counted {result['blocked']} blocked "
+                   f"and {result['queries']} forwarded.")
+        if result["reseeded"]:
+            click.echo("The journal had rotated past the saved position, so "
+                       "counting restarted from now. Some blocks were missed.")
+
+
+@dnsblock.command("stats")
+@click.option("--json", "as_json", is_flag=True, help="Machine-readable output.")
+def dnsblock_stats_cmd(as_json):
+    """How many ads and trackers have been blocked."""
+    require_root()
+    from bardcastle import dns_stats
+    data = dns_stats.stats_data()
+    if as_json:
+        import json as _json
+        click.echo(_json.dumps(data))
+        return
+    if not data.get("available"):
+        click.echo("No counters yet. They start filling once "
+                   "'bardcastle-fw dnsblock sample' has run.")
+        return
+    click.echo("\n--- DNS blocking counters ---")
+    click.echo(f"  Blocked today          {data['today_blocked']:,} "
+               f"({data['today_rate']}% of queries)")
+    click.echo(f"  Blocked all time       {data['total_blocked']:,} "
+               f"({data['total_rate']}% of queries)")
+    click.echo(f"  Queries seen all time  {data['total_queries']:,}")
+    click.echo(f"  Counting since         {data['first_hour'] or 'n/a'}")
+    click.echo(f"  Last sample            {data['last_sample'] or 'never'}")
+    if data["daily"]:
+        click.echo("\n  Recent days:")
+        for row in data["daily"][-7:]:
+            click.echo(f"    {row['day']}  {row['blocked']:>8,} blocked")
+    warning = dns_stats.health(data)
+    if warning:
+        click.echo(f"\n  [WARN] {warning}")
+
+
 @dnsblock.command("test")
 @click.argument("domain")
 def dnsblock_test_cmd(domain):

@@ -7,7 +7,13 @@ build/
 *.img
 *.img.xz
 *.iso
-backups/*.bak
+# Every backup, whatever backup_file() names it. write_config_file() copies
+# live config here before overwriting, and a config.yaml backup can hold the
+# WireGuard server private key, so this must not depend on a filename suffix.
+# Pattern is backups/* rather than backups/ so the .gitkeep can be re-included:
+# git does not descend into an excluded directory to find exceptions.
+backups/*
+!backups/.gitkeep
 test-vm-disk.qcow2
 test-vm-ovmf-vars.fd
 

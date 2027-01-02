@@ -356,6 +356,8 @@ function DnsBlockPanel() {
   const enabled = !!data?.enabled
   const paused = !!data?.paused
   const live = data?.live_check || {}
+  const stats = data?.stats || { available: false }
+  const statsWarning = data?.stats_health || null
   const state = !enabled ? 'off' : paused ? 'paused' : 'active'
   const stateClass = state === 'active' ? 'ok' : state === 'paused' ? 'warn' : 'muted'
   const working = busy !== null
@@ -380,7 +382,39 @@ function DnsBlockPanel() {
         <span>{data?.allow_entries ?? 0}</span>
         <span>Extra blocked</span>
         <span>{data?.block_entries ?? 0}</span>
+        {stats.available && <>
+          <span>Blocked today</span>
+          <span className={stats.today_blocked > 0 ? 'ok' : undefined}>
+            {stats.today_blocked.toLocaleString()}
+            {stats.today_rate > 0 && ` (${stats.today_rate}% of queries)`}
+          </span>
+          <span>Blocked all time</span>
+          <span>{stats.total_blocked.toLocaleString()}</span>
+        </>}
       </div>
+
+      {/* Counts come from aggregates kept indefinitely, so they outlive the
+          30 day log retention they were derived from. The health line matters
+          because a counter that quietly stops moving looks exactly like a
+          quiet network. */}
+      {stats.available && stats.daily?.length > 1 && (
+        <div className="bars" style={{ height: 70 + 22 }}>
+          {stats.daily.map((d) => {
+            const peak = Math.max(...stats.daily.map((x) => x.blocked), 1)
+            return (
+              <div className="bar-col" key={d.day}
+                   title={`${d.day}\n${d.blocked.toLocaleString()} blocked of ${(d.blocked + d.queries).toLocaleString()} queries`}>
+                <div className="bar-stack" style={{ height: 70 }}>
+                  <div className="bar tx" style={{ height: Math.round((d.blocked / peak) * 70) }} />
+                </div>
+                <span className="bar-label">{d.day.slice(5)}</span>
+              </div>
+            )
+          })}
+        </div>
+      )}
+
+      {statsWarning && <div className="msg warn">{statsWarning}</div>}
 
       {/* A live query, so this reports what the resolver is doing rather than
           what the configuration says it should be doing. */}
