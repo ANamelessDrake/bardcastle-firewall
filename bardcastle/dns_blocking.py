@@ -41,6 +41,7 @@ from urllib.parse import urlsplit, urlunsplit
 
 import click
 
+from bardcastle import dns_stats
 from bardcastle.events import emit_event
 from bardcastle.utils import load_config, run_cmd, save_config
 
@@ -723,17 +724,24 @@ def _append_to(path: Path, domain: str, kind: str) -> dict:
 
 
 def setup_cron() -> None:
-    """Nightly refresh, matching the IP blocklist job's shape.
+    """Nightly list refresh plus five-minutely counter sampling.
 
-    03:00 rather than the IP blocklist's 04:00 so the two do not restart
-    services in the same minute.
+    The refresh runs at 03:00 rather than the IP blocklist's 04:00 so the two
+    do not restart services in the same minute. The sampler is frequent and
+    cheap: it reads only journal entries added since its last run, so its cost
+    tracks new traffic rather than the size of the journal.
     """
     content = (
-        "# Bardcastle-firewall: nightly DNS blocklist refresh\n"
+        "# Bardcastle-firewall: DNS blocklist refresh and counter sampling\n"
         "SHELL=/bin/bash\n"
         "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin\n"
         "0 3 * * * root bardcastle-fw dnsblock update --quiet "
         "> /dev/null 2>&1\n"
+        # Reads only journal entries added since its last run, so the cost
+        # tracks new traffic rather than journal size. Counts are aggregated
+        # and kept forever; the journal they come from is kept 30 days.
+        f"*/{dns_stats.SAMPLE_INTERVAL_MINUTES} * * * * root "
+        "bardcastle-fw dnsblock sample --quiet > /dev/null 2>&1\n"
     )
     CRON_FILE.parent.mkdir(parents=True, exist_ok=True)
     _atomic_write(CRON_FILE, content, mode=0o644)
@@ -760,6 +768,7 @@ def status_data(config: dict) -> dict:
                 break
 
     rcode = dns_rcode(sample) if sample else None
+    stats = dns_stats.stats_data()
     return {
         "enabled": bool(settings.get("enabled")),
         "list": label,
@@ -786,6 +795,12 @@ def status_data(config: dict) -> dict:
             "rcode": rcode,
             "blocked": None if rcode is None else rcode == 3,
         },
+        # Aggregates, kept indefinitely, so the totals outlive the 30 day log
+        # retention they were derived from. "health" is why they may be wrong,
+        # because a counter that silently stops moving looks exactly like a
+        # quiet network.
+        "stats": stats,
+        "stats_health": dns_stats.health(stats),
     }
 
 
@@ -822,6 +837,15 @@ def show_status(config: dict) -> None:
             verdict = {0: "NOERROR (not blocked!)", 3: "NXDOMAIN (blocked)"}.get(
                 rcode, f"rcode {rcode}" if rcode is not None else "no answer")
             click.echo(f"  {'Live check':<22} {sample}: {verdict}")
+
+    stats = dns_stats.stats_data()
+    if stats.get("available"):
+        click.echo(f"  {'Blocked today':<22} {stats['today_blocked']:,} "
+                   f"({stats['today_rate']}% of queries)")
+        click.echo(f"  {'Blocked all time':<22} {stats['total_blocked']:,}")
+        warning = dns_stats.health(stats)
+        if warning:
+            click.echo(f"  {'[WARN]':<22} {warning}")
     click.echo("")
 
 
