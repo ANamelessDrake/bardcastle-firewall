@@ -21,6 +21,33 @@ from bardcastle.utils import (
 JOURNALD_CONF = "/etc/systemd/journald.conf.d/bardcastle.conf"
 DNSMASQ_LEASES = "/var/lib/misc/dnsmasq.leases"
 
+# journald is capped two ways and applies whichever limit bites first.
+# The size cap protects the disk; the age cap protects privacy. Both matter,
+# and a size cap alone is not a retention policy: with query logging on, the
+# journal records which domains every client looked up, and under a size-only
+# cap the window stretches silently whenever traffic is light. Pick the number
+# deliberately rather than inheriting whatever the disk happens to allow.
+DEFAULT_JOURNAL_MAX_USE = "500M"
+DEFAULT_JOURNAL_RETENTION = "30d"
+
+
+def journald_conf(config: dict) -> str:
+    """Render the journald drop-in.
+
+    Pure by design: no root, no filesystem, no systemd, so the retention
+    policy itself is testable without an appliance.
+
+    Set monitoring.journal_max_retention to an empty value to drop the age cap
+    and keep size-only behaviour.
+    """
+    settings = config.get("monitoring", {}) or {}
+    max_use = settings.get("journal_max_use", DEFAULT_JOURNAL_MAX_USE)
+    retention = settings.get("journal_max_retention", DEFAULT_JOURNAL_RETENTION)
+    lines = ["[Journal]", "Storage=persistent", f"SystemMaxUse={max_use}"]
+    if retention:
+        lines.append(f"MaxRetentionSec={retention}")
+    return "\n".join(lines) + "\n"
+
 
 def setup(config: dict) -> dict:
     """Configure monitoring services.
@@ -51,19 +78,16 @@ def setup(config: dict) -> dict:
     enable_and_start("vnstat")
     print("vnstat enabled and started.")
 
-    # Configure journald: persistent storage with a size cap.
+    # Configure journald: persistent storage, capped by both size and age.
     # Persistent (on-disk /var/log/journal) so logs survive reboots - DHCP
     # fingerprints, DNS history, and IDS events accumulate over time instead of
     # being wiped every boot, which matters for after-the-fact investigation.
-    # SystemMaxUse caps disk use so verbose logging (DNS/DHCP) cannot fill the
-    # disk; raise it if you want a longer retention window.
     print("\n--- Configuring journald (persistent) ---")
-    # Size cap is config-driven so a big-disk deployment can retain more while
-    # the default stays safe for small disks. Set monitoring.journal_max_use in
-    # the config (e.g. "4G") to raise it.
-    journal_max = config.get("monitoring", {}).get("journal_max_use", "500M")
-    content = f"[Journal]\nStorage=persistent\nSystemMaxUse={journal_max}\n"
-    print(f"Journal retention cap: {journal_max}")
+    settings = config.get("monitoring", {}) or {}
+    content = journald_conf(config)
+    print(f"Journal size cap: {settings.get('journal_max_use', DEFAULT_JOURNAL_MAX_USE)}")
+    print(f"Journal age cap:  "
+          f"{settings.get('journal_max_retention', DEFAULT_JOURNAL_RETENTION)}")
     write_config_file(JOURNALD_CONF, content, mode=0o644, backup=True)
     print(f"Wrote {JOURNALD_CONF}")
 

@@ -113,8 +113,15 @@ dhcp-script={{ dhcp_hook_path }}
 # =============================================================================
 
 # Log every DNS query and its answer (visibility into which domains each
-# client contacts). Higher log volume; journald is capped at 100MB so it
-# self-rotates.
+# client contacts).
+#
+# This is per-device browsing history: each query is logged with the client IP
+# that asked. On a busy household it is also the bulk of all log volume, so the
+# journal's retention window is effectively set by this one switch. Retention
+# is bounded by monitoring.journal_max_retention (default 30d), not by size
+# alone; see bardcastle/monitoring.py. Comment this out if you would rather
+# keep no query history, but note that the DNS block counter derives its totals
+# from these lines and reports nothing without them.
 log-queries
 
 # Log all DHCP transactions (lease grants, renewals, releases)
