@@ -144,7 +144,9 @@ The `setup` command runs eight phases in sequence. Each phase can be skipped or 
 ### 8. Monitoring
 
 - Enables vnstat bandwidth monitoring on both WAN and LAN interfaces
-- Configures journald log retention to 100 MB maximum
+- Configures journald for persistent storage, capped at 500 MB of disk
+  and 30 days of age by default (`monitoring.journal_max_use` and
+  `monitoring.journal_max_retention`)
 - Restarts systemd-journald
 
 ---

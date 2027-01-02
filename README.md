@@ -180,7 +180,7 @@ on re-run, prompts **[R]econfigure / [S]kip**.
 | **VPN** | Sets up the WireGuard server and prepares client management. |
 | **Blocklists** | Loads FireHOL blocklists and wires up CrowdSec. |
 | **Hardening** | Key-only SSH, fail2ban, unattended security upgrades, permissions. |
-| **Monitoring** | Enables vnstat bandwidth tracking and caps journald size. |
+| **Monitoring** | Enables vnstat bandwidth tracking and caps journald by both size and age. |
 
 You can also run any phase on its own, for example `sudo bardcastle-fw network
 setup` or `sudo bardcastle-fw firewall apply`.
@@ -222,7 +222,9 @@ ddns:
   hostname6: wan6.example.com   # name for the AAAA (keep separate from the VPN name)
 
 monitoring:
-  journal_max_use: 500M      # journald retention cap; raise on a big disk
+  journal_max_use: 500M      # journald disk cap; raise on a big disk
+  journal_max_retention: 30d # journald age cap; bounds how long DNS
+                             # query history is kept
 
 configured: {}               # per-module state, set by the tool
 ```

@@ -47,3 +47,12 @@ configured:
 # Hardening settings (populated by 'bardcastle-fw hardening apply')
 # hardening:
 #   ssh_user: admin
+
+# Log retention (applied by 'bardcastle-fw monitoring setup')
+# Two independent caps; journald enforces whichever is reached first.
+# The age cap is the privacy-relevant one: DNS query logging records which
+# domains each client looked up, so without it the retained window is however
+# long the logs take to fill, not a number anyone chose.
+# monitoring:
+#   journal_max_use: 500M        # disk ceiling; raise on a large disk
+#   journal_max_retention: 30d   # age ceiling; empty string disables it
